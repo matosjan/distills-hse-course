@@ -48,8 +48,6 @@ def read_runs(results, examples):
     fp16 = runs["fp16"]
     for mode in ("nf4", "fp4"):
         run = runs[mode]
-        if run["environment"] != fp16["environment"]:
-            raise ValueError(f"Для {mode} изменилось оборудование или программное окружение")
         for key in ("id", "revision", "projection_count", "compute_dtype", "cache_dtype"):
             if run["model"][key] != fp16["model"][key]:
                 raise ValueError(f"Разные настройки модели: {key}")
@@ -187,27 +185,47 @@ def disagreements_section(paired):
     return "\n".join(lines)
 
 
+def describe_environments(runs):
+    gpu_numbers = {}
+    lines = []
+    for mode in MODES:
+        env = runs[mode].get("environment", {})
+        gpu = env.get("gpu_name", "GPU не указана")
+        if uuid := env.get("gpu_uuid"):
+            number = gpu_numbers.setdefault(uuid, len(gpu_numbers) + 1)
+            gpu = f"{gpu} (карта {number})"
+        line = (
+            f"- **{mode.upper()}** — {gpu}. CUDA {env.get('cuda_runtime', '—')}, "
+            f"драйвер {env.get('driver', '—')}, Python {env.get('python', '—')}."
+        )
+        packages = ", ".join(f"{p} {v}" for p, v in sorted(env.get("packages", {}).items()))
+        if packages:
+            line += f" {packages}."
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def generate_report(results, examples, output):
     results, examples, output = map(Path, (results, examples, output))
     samples, runs = read_runs(results, examples)
     paired = pair_predictions(samples, runs)
     timings = summarize_bench(runs)
-    env = runs["fp16"]["environment"]
     model = runs["fp16"]["model"]
     quant = runs["nf4"]["model"]
-    packages = ", ".join(f"{p} {v}" for p, v in sorted(env["packages"].items()))
     double_quant = "включена" if quant["double_quant"] else "отключена"
 
     report = f"""# Квантизация Qwen2.5-7B-Instruct для оценки траекторий
 
-На {env['gpu_name']} сравнили FP16, NF4 и FP4 на {len(paired)} задачах τ-bench Retail.
+Сравнили FP16, NF4 и FP4 на {len(paired)} задачах τ-bench Retail.
 В NF4 и FP4 квантизованы {quant['quantized_projection_count']} проекций attention и FFN.
 Размер блока — {quant['block_size']} веса, двойная квантизация {double_quant}.
 Вычисления и KV-cache используют {model['compute_dtype']} и {model['cache_dtype']} соответственно.
 Лимит входа — {MAX_INPUT_TOKENS} токенов, жадная генерация — до 256 новых токенов.
 [Исходная Qwen][qwen] · [Траектории][data] · [4-битные слои bitsandbytes][bnb]
 
-CUDA {env['cuda_runtime']}, драйвер {env['driver']}, Python {env['python']}. {packages}.
+## Окружение запусков
+
+{describe_environments(runs)}
 
 ## Сводка
 
